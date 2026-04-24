@@ -966,17 +966,21 @@ class MainWindow(QWidget):
     # 布局间距常量
     SPACING_TEMP_TO_INFO = 8  # 原10，调整为8
     SPACING_INFO_TO_CHART = 8  # 原10，调整为8
-    SPACING_CHART_TO_CORES = 8
+    SPACING_CHART_TO_CORES = 6  # 原8，调整为6（与上方折线图保持6px间距）
     SPACING_CORES_TO_MEMORY = 8  # 原10，调整为8
     SPACING_BOTTOM_MARGIN = 12
     
     # 各区域固定高度
-    HEIGHT_TEMP_DISPLAY = 50
-    HEIGHT_INFO_LINE = 20
+    HEIGHT_TEMP_DISPLAY = 55  # 原50，调整为55px（包含48px字号及7px行高余量）
+    HEIGHT_INFO_LINE = 20  # 包含14px字号及6px行高余量
     HEIGHT_CHART = 80
     HEIGHT_CORE_DISPLAY = 30
     HEIGHT_MEMORY_BAR = 20
     HEIGHT_RESIZE_GRIP = 12
+    
+    # 核心温度区域间距
+    SPACING_CHART_TO_CORE_LABEL = 6  # 折线图与核心温度标签之间 6px 间距
+    SPACING_CORE_LABEL_TO_BLOCKS = 4  # 核心温度标签与核心方块之间 4px 间距
     
     # 核心温度区域常量
     CORE_MINI_SIZE = 14  # 原16，调整为14
@@ -1084,33 +1088,34 @@ class MainWindow(QWidget):
         """设置核心温度仪表盘
         
         关键修复：
-        - "核心温度"标签去掉白底边框，直接显示为 10px 灰色字（#999）
-        - 标签与上方折线图之间留 10px 留白，与下方核心方块之间留 4px 间距
+        - "核心温度"标签移除所有背景色、边框、padding样式
+        - 标签文字为 10px 灰色（#999999）
+        - 标签与上方折线图之间留 6px 间距
+        - 标签与下方核心方块之间留 4px 间距
         - 悬浮窗模式：4 个核心 14×14px 圆角小方块，间距 3px，柔和配色
         - 独立窗口模式保持原有圆形进度条不变
         """
         cores_widget = QWidget()
         cores_layout = QVBoxLayout(cores_widget)
         cores_layout.setContentsMargins(0, 0, 0, 0)
+        cores_layout.setSpacing(0)  # 手动控制间距
         
-        # 标签与上方折线图之间留 10px 留白
-        # 注意：这个间距由 main_layout 中的 SPACING_CHART_TO_CORES 控制
+        # 标签与上方折线图之间留 6px 间距
+        # 注意：这个间距由 main_layout 中的 SPACING_CHART_TO_CORES 控制（已设置为 8，需要调整为 6）
         
         self.cores_label = QLabel('核心温度')
         self.cores_label.setAlignment(Qt.AlignCenter)
-        # 去掉所有背景色、边框、padding，直接显示为 10px 灰色字（#999）
+        # 移除所有背景色、边框、padding样式，只设置颜色和字号
         self.cores_label.setStyleSheet(f'''
             color: {self.CORE_LABEL_COLOR}; 
             font-size: {self.CORE_LABEL_FONT_SIZE}px;
-            background-color: transparent;
-            border: none;
-            padding: 0px;
         ''')
+        self.cores_label.setContentsMargins(0, 0, 0, 0)  # 确保没有内边距
         self.cores_label.setMinimumHeight(14)
         cores_layout.addWidget(self.cores_label)
         
-        # 标签与下方核心方块之间留 4px 间距
-        cores_layout.addSpacing(4)
+        # 标签与下方核心方块之间留 4px 间距（使用常量定义）
+        cores_layout.addSpacing(self.SPACING_CORE_LABEL_TO_BLOCKS)
         
         self.cores_container = QWidget()
         self.cores_layout = QHBoxLayout(self.cores_container)
@@ -1143,6 +1148,7 @@ class MainWindow(QWidget):
         - 右侧：估算标注 QLabel 或 真实状态容器
         - 所有 QLabel 的 contentsMargins 设为 0
         - 垂直对齐：Qt.AlignVCenter，确保同一 baseline
+        - 温度数字 QLabel 固定高度 55px（包含48px字号及7px行高余量）
         """
         # 主容器：水平布局，温度数字在左，状态在右
         temp_row = QHBoxLayout()
@@ -1153,6 +1159,7 @@ class MainWindow(QWidget):
         self.temp_label = QLabel('35.0°C')
         self.temp_label.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
         self.temp_label.setContentsMargins(0, 0, 0, 0)  # 禁止内边距导致重叠
+        self.temp_label.setFixedHeight(self.HEIGHT_TEMP_DISPLAY)  # 固定高度 55px
         temp_row.addWidget(self.temp_label)
         
         # 根据窗口模式设置间距
@@ -1204,12 +1211,19 @@ class MainWindow(QWidget):
         self._update_temp_label_style()
     
     def _setup_info_line(self):
-        """设置信息行（使用率、频率、内存）"""
+        """设置信息行（使用率、频率、内存）
+        
+        关键修复：
+        - 信息行 QLabel 固定高度 20px（包含14px字号及6px行高余量）
+        - 与温度数字显示区域之间保持 8px 的固定垂直间距
+        """
         self.info_label = QLabel('使用率 --% | 频率 -- MHz | 内存 --%')
         self.info_label.setAlignment(Qt.AlignCenter)
         font = QFont('Arial', 11)
         self.info_label.setFont(font)
         self.info_label.setStyleSheet('color: #666666;')
+        self.info_label.setContentsMargins(0, 0, 0, 0)  # 禁止内边距导致重叠
+        self.info_label.setFixedHeight(self.HEIGHT_INFO_LINE)  # 固定高度 20px
         self.main_layout.addWidget(self.info_label)
     
     def _setup_chart(self):
