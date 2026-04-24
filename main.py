@@ -28,7 +28,7 @@ from PyQt5.QtCore import (
 )
 from PyQt5.QtGui import (
     QPainter, QColor, QPen, QBrush, QFont, QLinearGradient,
-    QPainterPath, QPalette, QCursor, QIcon, QPixmap
+    QPainterPath, QPalette, QCursor, QIcon, QPixmap, QFontMetrics
 )
 from PyQt5.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
@@ -253,48 +253,62 @@ class TempMonitor:
 
 
 # =============================================================================
-# 核心温度仪表盘组件 - CoreGaugeWidget
+# 温度显示组件 - TempDisplayWidget
 # =============================================================================
-class CoreGaugeWidget(QWidget):
+class TempDisplayWidget(QWidget):
     """
-    单核心温度仪表盘组件
+    自定义温度显示组件，精确控制温度数字和右侧标注的布局
     
-    两种显示模式:
-    - 正常模式: 圆形进度条（半径 18px），中心显示温度数字
-    - 迷你模式: 16×16px 圆角方块，只显示颜色和数字
+    功能:
+    - 温度数字（36px，加粗，颜色分级）
+    - 估算值：右侧显示"（估算）"（11px，红色，不加粗，baseline对齐）
+    - 真实值：右侧显示绿色小圆点（半径4px）+ "真实"（10px，灰色）
+    - 温度数字和右侧标注之间留8px间距
+    - 支持脉冲动画（温度过高时）
     """
     
-    def __init__(self, core_index: int, parent=None):
+    def __init__(self, parent=None):
         super().__init__(parent)
-        self.core_index = core_index
         self.temperature = 35.0
-        self.is_mini_mode = False
+        self.is_estimate = False
+        self._pulse_scale = 1.0
         
+        # 颜色常量
         self.colors = {
             'cool': QColor('#4ade80'),
             'warm': QColor('#fb923c'),
-            'hot': QColor('#ef4444')
+            'hot': QColor('#ef4444'),
+            'estimate': QColor('#ef4444'),
+            'real_dot': QColor('#4ade80'),
+            'real_label': QColor('#999999')
         }
         
-        self._update_size()
+        # 字体常量
+        self.base_temp_font_size = 36
+        self.estimate_font_size = 11
+        self.real_font_size = 10
+        
+        # 间距常量
+        self.spacing = 8
+        self.dot_radius = 4
+        
+        self.setFixedHeight(50)
+        self.setMinimumWidth(200)
     
-    def _update_size(self):
-        """根据模式更新大小"""
-        if self.is_mini_mode:
-            self.setFixedSize(16, 16)
-        else:
-            self.setFixedSize(44, 54)
-    
-    def set_mini_mode(self, is_mini: bool):
-        """设置迷你模式"""
-        self.is_mini_mode = is_mini
-        self._update_size()
-        self.update()
-    
-    def update_temperature(self, temp: float):
-        """更新温度"""
+    def update_temperature(self, temp: float, is_estimate: bool):
+        """更新温度和估算状态"""
         self.temperature = temp
+        self.is_estimate = is_estimate
         self.update()
+    
+    def set_pulse_scale(self, scale: float):
+        """设置脉冲缩放因子（用于温度过高时的脉冲动画）"""
+        self._pulse_scale = scale
+        self.update()
+    
+    def get_pulse_scale(self) -> float:
+        """获取脉冲缩放因子"""
+        return self._pulse_scale
     
     def get_color_for_temp(self, temp: float) -> QColor:
         """根据温度获取颜色"""
@@ -310,21 +324,182 @@ class CoreGaugeWidget(QWidget):
         painter.setRenderHint(QPainter.Antialiasing)
         
         rect = self.rect()
-        color = self.get_color_for_temp(self.temperature)
+        temp_color = self.get_color_for_temp(self.temperature)
+        
+        # 计算缩放后的字体大小
+        scaled_temp_font_size = int(self.base_temp_font_size * self._pulse_scale)
+        
+        # 绘制温度数字
+        temp_font = QFont('Arial', scaled_temp_font_size, QFont.Bold)
+        painter.setFont(temp_font)
+        painter.setPen(QPen(temp_color, 1))
+        
+        temp_text = f'{self.temperature:.1f}°C'
+        temp_font_metrics = painter.fontMetrics()
+        temp_text_width = temp_font_metrics.horizontalAdvance(temp_text)
+        temp_text_ascent = temp_font_metrics.ascent()
+        
+        # 计算整体居中位置
+        total_width = temp_text_width + self.spacing
+        if self.is_estimate:
+            estimate_font = QFont('Arial', self.estimate_font_size)
+            estimate_font_metrics = QFontMetrics(estimate_font)
+            estimate_text = '（估算）'
+            estimate_text_width = estimate_font_metrics.horizontalAdvance(estimate_text)
+            total_width += estimate_text_width
+        else:
+            real_font = QFont('Arial', self.real_font_size)
+            real_font_metrics = QFontMetrics(real_font)
+            real_text = '真实'
+            real_text_width = real_font_metrics.horizontalAdvance(real_text)
+            # 圆点直径 + 间距 + 文字宽度
+            total_width += (self.dot_radius * 2) + 4 + real_text_width
+        
+        # 水平居中起始位置
+        start_x = (rect.width() - total_width) // 2
+        # 垂直居中位置（基于baseline）
+        baseline_y = rect.height() // 2 + temp_text_ascent // 2
+        
+        # 绘制温度数字
+        painter.drawText(start_x, baseline_y, temp_text)
+        
+        # 绘制右侧标注
+        next_x = start_x + temp_text_width + self.spacing
+        
+        if self.is_estimate:
+            # 估算值：显示"（估算）"
+            estimate_font = QFont('Arial', self.estimate_font_size)
+            painter.setFont(estimate_font)
+            painter.setPen(QPen(self.colors['estimate'], 1))
+            
+            estimate_text = '（估算）'
+            estimate_font_metrics = painter.fontMetrics()
+            estimate_text_ascent = estimate_font_metrics.ascent()
+            
+            # 计算baseline对齐的偏移
+            estimate_baseline_y = baseline_y - (temp_text_ascent - estimate_text_ascent)
+            painter.drawText(next_x, estimate_baseline_y, estimate_text)
+        else:
+            # 真实值：显示绿色小圆点 + "真实"
+            # 绘制圆点
+            dot_center_x = next_x + self.dot_radius
+            dot_center_y = baseline_y - temp_text_ascent // 2
+            
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QBrush(self.colors['real_dot']))
+            painter.drawEllipse(QPoint(dot_center_x, dot_center_y), self.dot_radius, self.dot_radius)
+            
+            # 绘制"真实"文字
+            real_font = QFont('Arial', self.real_font_size)
+            painter.setFont(real_font)
+            painter.setPen(QPen(self.colors['real_label'], 1))
+            
+            real_text = '真实'
+            real_font_metrics = painter.fontMetrics()
+            real_text_ascent = real_font_metrics.ascent()
+            
+            # 计算位置：圆点右侧 + 4px 间距
+            real_text_x = dot_center_x + self.dot_radius + 4
+            # baseline对齐
+            real_baseline_y = baseline_y - (temp_text_ascent - real_text_ascent)
+            painter.drawText(real_text_x, real_baseline_y, real_text)
+
+
+# =============================================================================
+# 核心温度仪表盘组件 - CoreGaugeWidget
+# =============================================================================
+class CoreGaugeWidget(QWidget):
+    """
+    单核心温度仪表盘组件
+    
+    两种显示模式:
+    - 正常模式: 圆形进度条（半径 18px），中心显示温度数字
+    - 迷你模式: 14×14px 圆角方块，只显示颜色和数字（柔和配色）
+    """
+    
+    def __init__(self, core_index: int, parent=None):
+        super().__init__(parent)
+        self.core_index = core_index
+        self.temperature = 35.0
+        self.is_mini_mode = False
+        
+        # 正常模式颜色（鲜艳）
+        self.normal_colors = {
+            'cool': QColor('#4ade80'),
+            'warm': QColor('#fb923c'),
+            'hot': QColor('#ef4444')
+        }
+        
+        # 迷你模式柔和配色
+        self.mini_colors = {
+            'cool_bg': QColor('#d4edda'),
+            'cool_fg': QColor('#155724'),
+            'warm_bg': QColor('#fff3cd'),
+            'warm_fg': QColor('#856404'),
+            'hot_bg': QColor('#f8d7da'),
+            'hot_fg': QColor('#721c24')
+        }
+        
+        self._update_size()
+    
+    def _update_size(self):
+        """根据模式更新大小"""
+        if self.is_mini_mode:
+            self.setFixedSize(14, 14)  # 原16×16，调整为14×14
+        else:
+            self.setFixedSize(44, 54)
+    
+    def set_mini_mode(self, is_mini: bool):
+        """设置迷你模式"""
+        self.is_mini_mode = is_mini
+        self._update_size()
+        self.update()
+    
+    def update_temperature(self, temp: float):
+        """更新温度"""
+        self.temperature = temp
+        self.update()
+    
+    def get_color_for_temp(self, temp: float) -> QColor:
+        """根据温度获取颜色（用于正常模式）"""
+        if temp < 60:
+            return self.normal_colors['cool']
+        elif temp < 75:
+            return self.normal_colors['warm']
+        else:
+            return self.normal_colors['hot']
+    
+    def get_mini_colors_for_temp(self, temp: float) -> Tuple[QColor, QColor]:
+        """根据温度获取迷你模式的背景和前景颜色"""
+        if temp < 60:
+            return self.mini_colors['cool_bg'], self.mini_colors['cool_fg']
+        elif temp < 75:
+            return self.mini_colors['warm_bg'], self.mini_colors['warm_fg']
+        else:
+            return self.mini_colors['hot_bg'], self.mini_colors['hot_fg']
+    
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        
+        rect = self.rect()
         
         if self.is_mini_mode:
-            self._paint_mini(painter, rect, color)
+            bg_color, fg_color = self.get_mini_colors_for_temp(self.temperature)
+            self._paint_mini(painter, rect, bg_color, fg_color)
         else:
+            color = self.get_color_for_temp(self.temperature)
             self._paint_normal(painter, rect, color)
     
-    def _paint_mini(self, painter: QPainter, rect: QRect, color: QColor):
-        """迷你模式：16×16px 圆角方块（圆角 3px）"""
+    def _paint_mini(self, painter: QPainter, rect: QRect, bg_color: QColor, fg_color: QColor):
+        """迷你模式：14×14px 圆角方块（圆角 3px），柔和配色"""
         painter.setPen(Qt.NoPen)
-        painter.setBrush(QBrush(color))
+        painter.setBrush(QBrush(bg_color))
         painter.drawRoundedRect(0, 0, rect.width(), rect.height(), 3, 3)
         
-        painter.setPen(QPen(QColor('#ffffff'), 1))
-        font = QFont('Arial', 9, QFont.Bold)
+        # 字体改为 8px，只显示整数
+        painter.setPen(QPen(fg_color, 1))
+        font = QFont('Arial', 8)  # 原9px，调整为8px，不加粗
         painter.setFont(font)
         text_rect = QRect(0, 0, rect.width(), rect.height())
         painter.drawText(text_rect, Qt.AlignCenter, f'{int(self.temperature)}')
@@ -372,39 +547,58 @@ class ResizeGripWidget(QWidget):
     拖拽角标组件
     
     功能:
-    - 右下角 15×15px 区域
-    - 绘制三条斜向平行线（从左上到右下，#ccc 颜色）
+    - 右下角 12×12px 区域
+    - 绘制两条斜向平行线（从左上到右下，#bbb 颜色）
+    - 鼠标悬停时线条颜色变为 #666
     - 鼠标悬停时显示 SizeAllCursor
     """
     
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedSize(15, 15)
+        self.setFixedSize(12, 12)  # 原15×15，调整为12×12
         self.setCursor(Qt.SizeAllCursor)
         self.setMouseTracking(True)
+        
+        # 颜色常量
+        self.normal_color = QColor('#bbbbbb')
+        self.hover_color = QColor('#666666')
+        self._is_hovering = False
+    
+    def enterEvent(self, event):
+        """鼠标进入事件"""
+        self._is_hovering = True
+        self.update()
+        super().enterEvent(event)
+    
+    def leaveEvent(self, event):
+        """鼠标离开事件"""
+        self._is_hovering = False
+        self.update()
+        super().leaveEvent(event)
     
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         
-        rect = self.rect()
-        pen = QPen(QColor('#cccccc'), 1)
+        # 根据悬停状态选择颜色
+        color = self.hover_color if self._is_hovering else self.normal_color
+        pen = QPen(color, 1)
         pen.setCapStyle(Qt.RoundCap)
         painter.setPen(pen)
         
-        line_length = 10
-        start_x = 3
-        start_y = 3
-        spacing = 3
+        # 绘制两条斜线（从左上到右下）
+        line_length = 8
+        start_x = 2
+        start_y = 2
+        spacing = 4
         
-        for i in range(3):
+        for i in range(2):
             x1 = start_x + i * spacing
             y1 = start_y + i * spacing
             x2 = x1 + line_length
             y2 = y1 + line_length
             
-            if x2 <= rect.width() and y2 <= rect.height():
-                painter.drawLine(x1, y1, x2, y2)
+            painter.drawLine(x1, y1, x2, y2)
 
 
 # =============================================================================
@@ -737,31 +931,65 @@ class MainWindow(QWidget):
     
     # 布局常量定义
     FLOAT_WINDOW_WIDTH = 280
-    FLOAT_WINDOW_HEIGHT = 250
+    FLOAT_WINDOW_HEIGHT = 240  # 原250，调整为240
     NORMAL_WINDOW_WIDTH = 400
     NORMAL_WINDOW_HEIGHT = 360
     
     # 温度显示常量
-    TEMP_FONT_SIZE = 48
-    ESTIMATE_FONT_SIZE = 12
-    TEMP_ESTIMATE_SPACING = 6
+    TEMP_FONT_SIZE = 36  # 原48，调整为36
+    ESTIMATE_FONT_SIZE = 11  # 原12，调整为11
+    REAL_FONT_SIZE = 10
+    TEMP_ESTIMATE_SPACING = 8  # 原6，调整为8
+    TEMP_DISPLAY_HEIGHT = 50
+    REAL_DOT_RADIUS = 4
+    
+    # 温度颜色（保持不变）
+    COLOR_TEMP_COOL = '#4ade80'
+    COLOR_TEMP_WARM = '#fb923c'
+    COLOR_TEMP_HOT = '#ef4444'
+    COLOR_ESTIMATE = '#ef4444'
+    COLOR_REAL_LABEL = '#999999'
     
     # 布局间距常量
-    SPACING_TEMP_TO_INFO = 10
-    SPACING_INFO_TO_CHART = 10
+    SPACING_TEMP_TO_INFO = 8  # 原10，调整为8
+    SPACING_INFO_TO_CHART = 8  # 原10，调整为8
     SPACING_CHART_TO_CORES = 8
-    SPACING_CORES_TO_MEMORY = 10
+    SPACING_CORES_TO_MEMORY = 8  # 原10，调整为8
     SPACING_BOTTOM_MARGIN = 12
     
+    # 各区域固定高度
+    HEIGHT_TEMP_DISPLAY = 50
+    HEIGHT_INFO_LINE = 20
+    HEIGHT_CHART = 80
+    HEIGHT_CORE_DISPLAY = 30
+    HEIGHT_MEMORY_BAR = 20
+    HEIGHT_RESIZE_GRIP = 12
+    
     # 核心温度区域常量
-    CORE_MINI_SIZE = 16
+    CORE_MINI_SIZE = 14  # 原16，调整为14
     CORE_MINI_RADIUS = 3
-    CORE_MINI_SPACING = 4
-    CORE_MINI_FONT_SIZE = 9
+    CORE_MINI_SPACING = 3  # 原4，调整为3
+    CORE_MINI_FONT_SIZE = 8  # 原9，调整为8
     CORE_LABEL_FONT_SIZE = 10
+    CORE_LABEL_COLOR = '#999999'  # 原#888，调整为#999
+    
+    # 核心温度方块柔和配色
+    CORE_COLOR_COOL_BG = '#d4edda'
+    CORE_COLOR_COOL_FG = '#155724'
+    CORE_COLOR_WARM_BG = '#fff3cd'
+    CORE_COLOR_WARM_FG = '#856404'
+    CORE_COLOR_HOT_BG = '#f8d7da'
+    CORE_COLOR_HOT_FG = '#721c24'
+    
+    # 内存进度条常量
+    MEMORY_BAR_HEIGHT = 4  # 原6，调整为4
+    MEMORY_LABEL_FONT_SIZE = 9
+    MEMORY_LABEL_COLOR = '#999999'
     
     # 拖拽区域常量
-    RESIZE_GRIP_SIZE = 15
+    RESIZE_GRIP_SIZE = 12  # 原15，调整为12
+    RESIZE_GRIP_LINE_COLOR = '#bbbbbb'
+    RESIZE_GRIP_LINE_HOVER_COLOR = '#666666'
     
     def __init__(self):
         super().__init__()
@@ -843,31 +1071,38 @@ class MainWindow(QWidget):
         """设置核心温度仪表盘
         
         关键修复：
-        - 悬浮窗模式：4 个核心 16×16px 圆角小方块，间距 4px
-        - "核心温度"标签 10px 灰色字（#888），放在方块组上方居中
-        - 折线图和核心温度之间加浅灰虚线分隔
+        - "核心温度"标签去掉白底边框，直接显示为 10px 灰色字（#999）
+        - 标签与上方折线图之间留 10px 留白，与下方核心方块之间留 4px 间距
+        - 悬浮窗模式：4 个核心 14×14px 圆角小方块，间距 3px，柔和配色
+        - 独立窗口模式保持原有圆形进度条不变
         """
         cores_widget = QWidget()
         cores_layout = QVBoxLayout(cores_widget)
         cores_layout.setContentsMargins(0, 0, 0, 0)
-        cores_layout.setSpacing(4)
         
-        separator = QFrame()
-        separator.setFrameShape(QFrame.HLine)
-        separator.setStyleSheet('border: none; border-top: 1px dashed #e0e0e0;')
-        separator.setFixedHeight(2)
-        cores_layout.addWidget(separator)
+        # 标签与上方折线图之间留 10px 留白
+        # 注意：这个间距由 main_layout 中的 SPACING_CHART_TO_CORES 控制
         
         self.cores_label = QLabel('核心温度')
         self.cores_label.setAlignment(Qt.AlignCenter)
-        self.cores_label.setStyleSheet(f'color: #888888; font-size: {self.CORE_LABEL_FONT_SIZE}px;')
+        # 去掉所有背景色、边框、padding，直接显示为 10px 灰色字（#999）
+        self.cores_label.setStyleSheet(f'''
+            color: {self.CORE_LABEL_COLOR}; 
+            font-size: {self.CORE_LABEL_FONT_SIZE}px;
+            background-color: transparent;
+            border: none;
+            padding: 0px;
+        ''')
         self.cores_label.setMinimumHeight(14)
         cores_layout.addWidget(self.cores_label)
+        
+        # 标签与下方核心方块之间留 4px 间距
+        cores_layout.addSpacing(4)
         
         self.cores_container = QWidget()
         self.cores_layout = QHBoxLayout(self.cores_container)
         self.cores_layout.setContentsMargins(0, 0, 0, 0)
-        self.cores_layout.setSpacing(self.CORE_MINI_SPACING)
+        self.cores_layout.setSpacing(self.CORE_MINI_SPACING)  # 3px 间距
         
         for i in range(4):
             gauge = CoreGaugeWidget(i, self)
@@ -889,32 +1124,21 @@ class MainWindow(QWidget):
         """设置温度显示区域
         
         关键修复：
-        - 温度数字（48px）和估算标注之间留 6px 间距
-        - 估算标注放在数字正下方独立一行
-        - 非估算值时，估算标签行保留占位但空白，避免温度数字上下跳动
+        - 温度数字（36px，加粗）和右侧标注之间留 8px 间距
+        - 估算值：右侧显示"（估算）"（11px，红色，不加粗，baseline对齐）
+        - 真实值：右侧显示绿色小圆点（半径4px）+ "真实"（10px，灰色）
+        - 使用自定义 TempDisplayWidget 精确控制布局
         """
-        self.temp_layout = QVBoxLayout()
-        self.temp_layout.setSpacing(self.TEMP_ESTIMATE_SPACING)
-        self.temp_layout.setContentsMargins(0, 0, 0, 0)
+        self.temp_display = TempDisplayWidget(self)
+        self.temp_display.setFixedHeight(self.HEIGHT_TEMP_DISPLAY)
         
-        self.temp_label = QLabel('35.0°C')
-        self.temp_label.setAlignment(Qt.AlignCenter)
-        self.temp_label.setMinimumHeight(60)
-        font = QFont('Arial', self.TEMP_FONT_SIZE, QFont.Bold)
-        self.temp_label.setFont(font)
-        self.temp_label.setStyleSheet('color: #4ade80;')
-        self.temp_layout.addWidget(self.temp_label)
+        # 水平居中
+        temp_container = QHBoxLayout()
+        temp_container.addStretch()
+        temp_container.addWidget(self.temp_display)
+        temp_container.addStretch()
         
-        self.estimate_label = QLabel('')
-        self.estimate_label.setAlignment(Qt.AlignCenter)
-        self.estimate_label.setMinimumHeight(self.ESTIMATE_FONT_SIZE + 6)
-        self.estimate_label.setMaximumHeight(self.ESTIMATE_FONT_SIZE + 6)
-        font = QFont('Arial', self.ESTIMATE_FONT_SIZE)
-        self.estimate_label.setFont(font)
-        self.estimate_label.setStyleSheet('color: transparent;')
-        self.temp_layout.addWidget(self.estimate_label)
-        
-        self.main_layout.addLayout(self.temp_layout)
+        self.main_layout.addLayout(temp_container)
     
     def _setup_info_line(self):
         """设置信息行（使用率、频率、内存）"""
@@ -937,27 +1161,43 @@ class MainWindow(QWidget):
         self.main_layout.addLayout(chart_container)
     
     def _setup_memory_bar(self):
-        """设置内存进度条"""
-        memory_container = QVBoxLayout()
+        """设置内存进度条
         
+        关键修复：
+        - 进度条高度从 6px 改为 4px，更纤细
+        - 标签"内存占用"改为 9px 灰色字，放在进度条左侧而非上方
+        - 整体固定高度 20px
+        """
+        # 主容器：水平布局，标签在左，进度条在右
+        memory_row = QHBoxLayout()
+        memory_row.setContentsMargins(0, 0, 0, 0)
+        memory_row.setSpacing(8)  # 标签和进度条之间的间距
+        
+        # 标签"内存占用"：9px 灰色字，放在进度条左侧
         memory_label = QLabel('内存占用')
-        memory_label.setAlignment(Qt.AlignCenter)
-        memory_label.setStyleSheet('color: #888888; font-size: 10px;')
-        memory_container.addWidget(memory_label)
+        memory_label.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
+        memory_label.setStyleSheet(f'''
+            color: {self.MEMORY_LABEL_COLOR}; 
+            font-size: {self.MEMORY_LABEL_FONT_SIZE}px;
+        ''')
+        memory_label.setFixedWidth(60)  # 固定宽度，避免晃动
+        memory_row.addWidget(memory_label)
         
+        # 进度条容器
         self.memory_bar_container = QWidget()
-        self.memory_bar_container.setFixedSize(240, 8)
-        self.memory_bar_container.setStyleSheet('background-color: #1a1a2a; border-radius: 4px;')
+        self.memory_bar_container.setFixedHeight(self.MEMORY_BAR_HEIGHT + 4)  # 留出一点边距
+        self.memory_bar_container.setStyleSheet('background-color: #1a1a2a; border-radius: 2px;')
         
         bar_layout = QHBoxLayout()
         bar_layout.setContentsMargins(0, 0, 0, 0)
         
+        # 进度条高度改为 4px
         self.memory_bar = QLabel(self.memory_bar_container)
-        self.memory_bar.setFixedHeight(6)
+        self.memory_bar.setFixedHeight(self.MEMORY_BAR_HEIGHT)
         self.memory_bar.setStyleSheet("""
             QLabel {
                 background-color: #4ade80;
-                border-radius: 3px;
+                border-radius: 2px;
             }
         """)
         bar_layout.addWidget(self.memory_bar)
@@ -965,13 +1205,15 @@ class MainWindow(QWidget):
         
         self.memory_bar_container.setLayout(bar_layout)
         
+        memory_row.addWidget(self.memory_bar_container)
+        
+        # 水平居中
         center_layout = QHBoxLayout()
         center_layout.addStretch()
-        center_layout.addWidget(self.memory_bar_container)
+        center_layout.addLayout(memory_row)
         center_layout.addStretch()
         
-        memory_container.addLayout(center_layout)
-        self.main_layout.addLayout(memory_container)
+        self.main_layout.addLayout(center_layout)
     
     def _setup_resize_grip(self):
         """设置拖拽角标
@@ -1124,34 +1366,13 @@ class MainWindow(QWidget):
     
     def _update_temp_display(self, temp: float, is_estimate: bool):
         """更新温度显示"""
-        self.temp_label.setText(f'{temp:.1f}°C')
-        
-        if is_estimate:
-            self.estimate_label.setText('（估算）')
-            self.estimate_label.setStyleSheet(f'color: #ef4444; font-size: {self.ESTIMATE_FONT_SIZE}px;')
-            self.temp_label.setToolTip('未检测到硬件温度传感器，当前为估算值')
-            self.estimate_label.setToolTip('未检测到硬件温度传感器，当前为估算值')
-        else:
-            self.estimate_label.setText('')
-            self.estimate_label.setStyleSheet('color: transparent;')
-            self.temp_label.setToolTip('')
-            self.estimate_label.setToolTip('')
-        
-        if temp < 60:
-            color = '#4ade80'
-        elif temp < 75:
-            color = '#fb923c'
-        else:
-            color = '#ef4444'
-        
-        self.temp_label.setStyleSheet(f'color: {color}; font-size: {self.TEMP_FONT_SIZE}px;')
+        self.temp_display.update_temperature(temp, is_estimate)
         
         if temp > 75:
             self._should_pulse = True
         else:
             self._should_pulse = False
             self._pulse_scale = 1.0
-            self.temp_label.setStyleSheet(f'color: {color}; font-size: {self.TEMP_FONT_SIZE}px;')
     
     def _update_core_gauges(self, main_temp: float):
         """更新核心温度仪表盘"""
@@ -1190,10 +1411,8 @@ class MainWindow(QWidget):
                 self._pulse_scale = 1.0
                 self._pulse_direction = 1
         
-        base_font_size = 48
-        scaled_font_size = int(base_font_size * self._pulse_scale)
-        current_color = self.temp_label.styleSheet().split('color: ')[1].split(';')[0] if 'color: ' in self.temp_label.styleSheet() else '#ef4444'
-        self.temp_label.setStyleSheet(f'color: {current_color}; font-size: {scaled_font_size}px;')
+        # 更新 TempDisplayWidget 的脉冲缩放因子
+        self.temp_display.set_pulse_scale(self._pulse_scale)
     
     def _update_info_line(self, usage: float, freq: float, memory: float):
         """更新信息行"""
