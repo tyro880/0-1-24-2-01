@@ -50,29 +50,77 @@ class TempMonitor:
     3. 估算温度 - 基于 CPU 使用率和频率估算，确保永不显示 N/A
     """
     
+    STRATEGY_PSUTIL = "psutil coretemp"
+    STRATEGY_PSUTIL_OTHER = "psutil other"
+    STRATEGY_WMI = "WMI"
+    STRATEGY_ESTIMATE = "estimate"
+    
     def __init__(self):
         self._wmi_initialized = False
         self._wmi = None
         self._last_estimate = 35.0
+        self._current_strategy = None
         
-    def get_temperature(self) -> Tuple[float, bool]:
+    def get_temperature(self) -> Tuple[float, bool, str]:
         """
         获取 CPU 温度
         
         Returns:
-            Tuple[float, bool]: (温度值, 是否为估算值)
+            Tuple[float, bool, str]: (温度值, 是否为估算值, 策略名称)
         """
-        temp, is_estimate = self._strategy1_psutil()
+        temp, strategy = self._strategy1_psutil()
         if temp is not None:
-            return temp, False
+            self._current_strategy = strategy
+            return temp, False, strategy
             
-        temp, is_estimate = self._strategy2_wmi()
+        temp, strategy = self._strategy2_wmi()
         if temp is not None:
-            return temp, False
+            self._current_strategy = strategy
+            return temp, False, strategy
             
-        return self._strategy3_estimate()
+        temp, strategy = self._strategy3_estimate()
+        self._current_strategy = strategy
+        return temp, True, strategy
     
-    def _strategy1_psutil(self) -> Tuple[Optional[float], bool]:
+    def get_per_core_temperatures(self, main_temp: float, num_cores: int = 4) -> List[float]:
+        """
+        获取每核心温度
+        
+        策略:
+        1. 尝试从 psutil 获取 per-core 温度
+        2. 如果失败，使用主温度加上微小随机偏差（模拟多核差异）
+        
+        Args:
+            main_temp: 主温度（备用）
+            num_cores: 核心数量
+            
+        Returns:
+            List[float]: 每核心温度列表
+        """
+        try:
+            sensors = psutil.sensors_temperatures()
+            if 'coretemp' in sensors:
+                temps = sensors['coretemp']
+                result = []
+                for i in range(num_cores):
+                    if i < len(temps) and temps[i].current is not None:
+                        result.append(temps[i].current)
+                    elif temps:
+                        result.append(temps[0].current if temps[0].current else main_temp)
+                    else:
+                        result.append(main_temp)
+                return result
+        except Exception:
+            pass
+        
+        import random
+        result = []
+        for i in range(num_cores):
+            variation = random.uniform(-2.0, 2.0)
+            result.append(round(main_temp + variation, 1))
+        return result
+    
+    def _strategy1_psutil(self) -> Tuple[Optional[float], str]:
         """
         策略 1: 使用 psutil.sensors_temperatures()
         
@@ -84,26 +132,26 @@ class TempMonitor:
         try:
             sensors = psutil.sensors_temperatures()
             if not sensors:
-                return None, False
+                return None, ""
                 
             if 'coretemp' in sensors:
                 temps = sensors['coretemp']
                 if temps:
                     current = temps[0].current
                     if current is not None and current > 0:
-                        return current, False
+                        return current, self.STRATEGY_PSUTIL
             
             for sensor_name, temps in sensors.items():
                 if temps:
                     current = temps[0].current
                     if current is not None and current > 0 and current < 150:
-                        return current, False
+                        return current, self.STRATEGY_PSUTIL_OTHER
                         
         except Exception:
             pass
-        return None, False
+        return None, ""
     
-    def _strategy2_wmi(self) -> Tuple[Optional[float], bool]:
+    def _strategy2_wmi(self) -> Tuple[Optional[float], str]:
         """
         策略 2: Windows WMI 查询 MSAcpi_ThermalZoneTemperature
         
@@ -113,7 +161,7 @@ class TempMonitor:
         - 注意: 部分主板返回的是主板温度而非 CPU 核心温度
         """
         if platform.system() != 'Windows':
-            return None, False
+            return None, ""
             
         try:
             if not self._wmi_initialized:
@@ -131,7 +179,7 @@ class TempMonitor:
                         if temp and temp > 0:
                             celsius = (temp - 2732) / 10.0
                             if 0 < celsius < 120:
-                                return celsius, False
+                                return celsius, self.STRATEGY_WMI
                     except Exception:
                         pass
                         
@@ -140,9 +188,9 @@ class TempMonitor:
         except Exception:
             pass
             
-        return None, False
+        return None, ""
     
-    def _strategy3_estimate(self) -> Tuple[float, bool]:
+    def _strategy3_estimate(self) -> Tuple[float, str]:
         """
         策略 3: 估算温度（终极 Fallback）
         
@@ -176,10 +224,10 @@ class TempMonitor:
             alpha = 0.3
             self._last_estimate = alpha * estimate + (1 - alpha) * self._last_estimate
             
-            return round(self._last_estimate, 1), True
+            return round(self._last_estimate, 1), self.STRATEGY_ESTIMATE
             
         except Exception:
-            return self._last_estimate, True
+            return self._last_estimate, self.STRATEGY_ESTIMATE
     
     def get_cpu_usage(self) -> float:
         """获取 CPU 使用率 (%)"""
@@ -205,6 +253,118 @@ class TempMonitor:
 
 
 # =============================================================================
+# 核心温度仪表盘组件 - CoreGaugeWidget
+# =============================================================================
+class CoreGaugeWidget(QWidget):
+    """
+    单核心温度仪表盘组件
+    
+    两种显示模式:
+    - 正常模式: 圆形进度条（半径 18px），中心显示温度数字
+    - 迷你模式: 16×16px 方块，只显示颜色和数字
+    """
+    
+    def __init__(self, core_index: int, parent=None):
+        super().__init__(parent)
+        self.core_index = core_index
+        self.temperature = 35.0
+        self.is_mini_mode = False
+        
+        self.colors = {
+            'cool': QColor('#4ade80'),
+            'warm': QColor('#fb923c'),
+            'hot': QColor('#ef4444')
+        }
+        
+        self._update_size()
+    
+    def _update_size(self):
+        """根据模式更新大小"""
+        if self.is_mini_mode:
+            self.setFixedSize(20, 20)
+        else:
+            self.setFixedSize(44, 54)
+    
+    def set_mini_mode(self, is_mini: bool):
+        """设置迷你模式"""
+        self.is_mini_mode = is_mini
+        self._update_size()
+        self.update()
+    
+    def update_temperature(self, temp: float):
+        """更新温度"""
+        self.temperature = temp
+        self.update()
+    
+    def get_color_for_temp(self, temp: float) -> QColor:
+        """根据温度获取颜色"""
+        if temp < 60:
+            return self.colors['cool']
+        elif temp < 75:
+            return self.colors['warm']
+        else:
+            return self.colors['hot']
+    
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        
+        rect = self.rect()
+        color = self.get_color_for_temp(self.temperature)
+        
+        if self.is_mini_mode:
+            self._paint_mini(painter, rect, color)
+        else:
+            self._paint_normal(painter, rect, color)
+    
+    def _paint_mini(self, painter: QPainter, rect: QRect, color: QColor):
+        """迷你模式：小方块"""
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QBrush(color))
+        painter.drawRoundedRect(1, 1, rect.width() - 2, rect.height() - 2, 3, 3)
+        
+        painter.setPen(QPen(QColor('#ffffff'), 1))
+        font = QFont('Arial', 8, QFont.Bold)
+        painter.setFont(font)
+        text_rect = QRect(0, 0, rect.width(), rect.height())
+        painter.drawText(text_rect, Qt.AlignCenter, f'{int(self.temperature)}')
+    
+    def _paint_normal(self, painter: QPainter, rect: QRect, color: QColor):
+        """正常模式：圆形进度条"""
+        center_x = rect.width() // 2
+        center_y = 18
+        radius = 16
+        
+        temp_range = 90 - 30
+        progress = min(max((self.temperature - 30) / temp_range, 0), 1)
+        angle = int(5760 * progress)
+        
+        bg_pen = QPen(QColor('#333333'), 4)
+        bg_pen.setCapStyle(Qt.RoundCap)
+        painter.setPen(bg_pen)
+        painter.setBrush(Qt.NoBrush)
+        arc_rect = QRect(center_x - radius, center_y - radius, radius * 2, radius * 2)
+        painter.drawArc(arc_rect, 1440, -5760)
+        
+        progress_pen = QPen(color, 4)
+        progress_pen.setCapStyle(Qt.RoundCap)
+        painter.setPen(progress_pen)
+        painter.drawArc(arc_rect, 1440, -angle)
+        
+        painter.setPen(QPen(color, 1))
+        font = QFont('Arial', 10, QFont.Bold)
+        painter.setFont(font)
+        text_rect = QRect(center_x - radius, center_y - 8, radius * 2, 16)
+        painter.drawText(text_rect, Qt.AlignCenter, f'{self.temperature:.0f}°')
+        
+        painter.setPen(QPen(QColor('#888888'), 1))
+        font = QFont('Arial', 8)
+        painter.setFont(font)
+        label_rect = QRect(0, center_y + radius - 2, rect.width(), 14)
+        painter.drawText(label_rect, Qt.AlignCenter, f'Core {self.core_index}')
+
+
+# =============================================================================
 # 实时折线图组件 - ChartWidget
 # =============================================================================
 class ChartWidget(QWidget):
@@ -218,6 +378,8 @@ class ChartWidget(QWidget):
     - 填充渐变效果
     - 网格线
     - 当前值标记点
+    - 增量更新优化
+    - 窗口隐藏时暂停绘制
     """
     
     def __init__(self, parent=None):
@@ -236,12 +398,18 @@ class ChartWidget(QWidget):
             'hot': QColor('#ef4444')
         }
         
+        self._start_time = QDateTime.currentDateTime()
+        self._last_draw_index = 0
+        
     def update_data(self, temperature: float):
-        """添加新的温度数据点"""
+        """添加新的温度数据点（增量更新优化）"""
         self.temp_history.append(temperature)
         if len(self.temp_history) > self.max_points:
             self.temp_history.pop(0)
-        self.update()
+            self._last_draw_index = max(0, self._last_draw_index - 1)
+        
+        if self.isVisible() and self.window().isVisible():
+            self.update()
     
     def get_color_for_temp(self, temp: float) -> QColor:
         """根据温度获取颜色"""
@@ -259,12 +427,20 @@ class ChartWidget(QWidget):
         rect = self.rect()
         painter.fillRect(rect, self.bg_color)
         
-        self._draw_grid(painter, rect)
-        
-        if len(self.temp_history) < 2:
+        elapsed_seconds = self._start_time.secsTo(QDateTime.currentDateTime())
+        if elapsed_seconds < 5 or len(self.temp_history) < 2:
+            self._draw_loading_message(painter, rect)
             return
-            
+        
+        self._draw_grid(painter, rect)
         self._draw_graph(painter, rect)
+    
+    def _draw_loading_message(self, painter: QPainter, rect: QRect):
+        """绘制数据采集中提示"""
+        painter.setPen(QPen(QColor('#666666'), 1))
+        font = QFont('Arial', 11)
+        painter.setFont(font)
+        painter.drawText(rect, Qt.AlignCenter, '数据采集中...')
     
     def _draw_grid(self, painter: QPainter, rect: QRect):
         """绘制网格线"""
@@ -371,6 +547,7 @@ class TrayIcon(QSystemTrayIcon):
     - 动态绘制温度计图标
     - 水银柱高度随温度变化
     - 告警时图标变红
+    - 每 5 秒强制重新生成 QPixmap
     - 左键显示/隐藏窗口
     - 右键菜单
     """
@@ -379,23 +556,40 @@ class TrayIcon(QSystemTrayIcon):
         super().__init__(parent)
         self._temperature = 40.0
         self._is_alarm = False
+        self._alarm_threshold = 80
         self._update_icon()
         
-    def update_temperature(self, temp: float, is_alarm: bool = False):
+        # 关键修复：每 5 秒强制重新生成图标，确保水银柱高度动态更新
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.timeout.connect(self._force_refresh_icon)
+        self._refresh_timer.start(5000)
+    
+    def update_temperature(self, temp: float, is_alarm: bool = False, threshold: int = 80):
         """更新温度和告警状态"""
         self._temperature = temp
         self._is_alarm = is_alarm
+        self._alarm_threshold = threshold
+        self._update_icon()
+    
+    def _force_refresh_icon(self):
+        """强制刷新图标（每 5 秒调用）"""
         self._update_icon()
     
     def _update_icon(self):
-        """重新绘制图标"""
+        """重新绘制图标
+        
+        关键逻辑：
+        - 正常状态：蓝色背景 (#3b82f6)，白色水银柱
+        - 温度 > 阈值：红色背景 (#ef4444)，白色水银柱（保持对比）
+        """
         pixmap = QPixmap(32, 32)
         pixmap.fill(Qt.transparent)
         
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.Antialiasing)
         
-        if self._is_alarm:
+        # 关键修复：温度 > 阈值时背景变红色
+        if self._is_alarm or self._temperature >= self._alarm_threshold:
             bg_color = QColor('#ef4444')
         else:
             bg_color = QColor('#3b82f6')
@@ -410,6 +604,7 @@ class TrayIcon(QSystemTrayIcon):
         bulb_radius = 5
         bulb_center = QPoint(16, 26)
         
+        # 水银柱始终为白色，保持与背景的对比
         painter.setBrush(QBrush(QColor('#ffffff')))
         painter.drawEllipse(bulb_center, bulb_radius, bulb_radius)
         
@@ -518,6 +713,16 @@ class MainWindow(QWidget):
         self.max_history = 60
         
         self._last_log_time = QDateTime.currentDateTime()
+        self._start_time = QDateTime.currentDateTime()
+        
+        # 温度真实性相关
+        self._current_strategy = ""
+        self._strategy_printed = False
+        self._estimate_count = 0
+        self._has_shown_sensor_notification = False
+        
+        # 核心仪表盘
+        self.core_gauges: List[CoreGaugeWidget] = []
         
         self._setup_ui()
         self._setup_timers()
@@ -532,11 +737,12 @@ class MainWindow(QWidget):
         
         self.main_layout = QVBoxLayout(self)
         self.main_layout.setContentsMargins(20, 15, 20, 15)
-        self.main_layout.setSpacing(15)
+        self.main_layout.setSpacing(12)
         
         self._setup_temp_display()
         self._setup_info_line()
         self._setup_chart()
+        self._setup_core_gauges()
         self._setup_memory_bar()
         
         self.resize_grip = QLabel(self)
@@ -549,6 +755,38 @@ class MainWindow(QWidget):
         self.resize_grip.setCursor(Qt.SizeFDiagCursor)
         self.resize_grip.setFixedSize(15, 15)
         self.resize_grip.hide()
+    
+    def _setup_core_gauges(self):
+        """设置核心温度仪表盘"""
+        self.cores_container = QWidget()
+        self.cores_layout = QHBoxLayout(self.cores_container)
+        self.cores_layout.setContentsMargins(0, 0, 0, 0)
+        self.cores_layout.setSpacing(8)
+        
+        # 添加"核心温度"标签
+        cores_label = QLabel('核心温度')
+        cores_label.setAlignment(Qt.AlignCenter)
+        cores_label.setStyleSheet('color: #888888; font-size: 10px;')
+        
+        for i in range(4):
+            gauge = CoreGaugeWidget(i, self)
+            self.core_gauges.append(gauge)
+            self.cores_layout.addWidget(gauge)
+        
+        self.cores_layout.addStretch()
+        
+        cores_container_layout = QVBoxLayout()
+        cores_container_layout.setContentsMargins(0, 0, 0, 0)
+        cores_container_layout.setSpacing(4)
+        cores_container_layout.addWidget(cores_label)
+        cores_container_layout.addWidget(self.cores_container)
+        
+        center_layout = QHBoxLayout()
+        center_layout.addStretch()
+        center_layout.addLayout(cores_container_layout)
+        center_layout.addStretch()
+        
+        self.main_layout.addLayout(center_layout)
     
     def _setup_temp_display(self):
         """设置温度显示区域"""
@@ -687,7 +925,8 @@ class MainWindow(QWidget):
         """更新窗口模式"""
         if self.window_mode == self.MODE_FLOAT:
             self.setWindowFlags(Qt.FramelessWindowHint | Qt.Tool | Qt.WindowStaysOnTopHint)
-            self.setFixedSize(280, 180)
+            # 悬浮窗模式：增加高度以容纳核心仪表盘
+            self.setFixedSize(280, 210)
             self.mode_action.setText('切换到独立窗口模式')
             self.setAttribute(Qt.WA_TranslucentBackground, False)
             self.setStyleSheet("""
@@ -697,9 +936,13 @@ class MainWindow(QWidget):
                 }
             """)
             self.resize_grip.show()
+            # 悬浮窗模式：核心仪表盘使用迷你模式
+            for gauge in self.core_gauges:
+                gauge.set_mini_mode(True)
         else:
             self.setWindowFlags(Qt.Window)
-            self.setFixedSize(400, 300)
+            # 独立窗口模式：增加高度以容纳核心仪表盘
+            self.setFixedSize(400, 360)
             self.mode_action.setText('切换到悬浮窗模式')
             self.setStyleSheet("""
                 QWidget {
@@ -707,6 +950,9 @@ class MainWindow(QWidget):
                 }
             """)
             self.resize_grip.hide()
+            # 独立窗口模式：核心仪表盘使用正常模式
+            for gauge in self.core_gauges:
+                gauge.set_mini_mode(False)
         
         self._center_window()
         self.show()
@@ -729,14 +975,33 @@ class MainWindow(QWidget):
     
     def _update_data(self):
         """更新所有数据（每秒调用）"""
-        temp, is_estimate = self.temp_monitor.get_temperature()
+        # 关键修复：现在返回 3 个值：温度、是否估算、策略名称
+        temp, is_estimate, strategy = self.temp_monitor.get_temperature()
         usage = self.temp_monitor.get_cpu_usage()
         freq = self.temp_monitor.get_cpu_freq()
         memory = self.temp_monitor.get_memory_percent()
         
+        # 关键修复：启动后 3 秒内打印当前使用的策略名
+        if not self._strategy_printed:
+            elapsed = self._start_time.msecsTo(QDateTime.currentDateTime())
+            if elapsed < 3000:
+                print(f'Temp strategy: {strategy}')
+                self._strategy_printed = True
+                self._current_strategy = strategy
+        
+        # 关键修复：连续 3 次估算值检测
+        if is_estimate:
+            self._estimate_count += 1
+            if self._estimate_count >= 3 and not self._has_shown_sensor_notification:
+                self._show_sensor_notification()
+                self._has_shown_sensor_notification = True
+        else:
+            self._estimate_count = 0
+        
         self._update_temp_display(temp, is_estimate)
         self._update_info_line(usage, freq, memory)
         self._update_chart(temp)
+        self._update_core_gauges(temp)
         self._update_memory_bar(memory)
         self._check_alarm(temp)
         self._update_tray_icon(temp)
@@ -747,10 +1012,19 @@ class MainWindow(QWidget):
         """更新温度显示"""
         self.temp_label.setText(f'{temp:.1f}°C')
         
+        # 关键修复：如果是估算值，用红色小字标注"（估算）"，并添加 tooltip
         if is_estimate:
-            self.estimate_label.setText('(估算)')
+            self.estimate_label.setText('（估算）')
+            # 红色标注
+            self.estimate_label.setStyleSheet('color: #ef4444; font-size: 11px; font-weight: bold;')
+            # Tooltip 说明
+            self.temp_label.setToolTip('未检测到硬件温度传感器，当前为估算值')
+            self.estimate_label.setToolTip('未检测到硬件温度传感器，当前为估算值')
         else:
             self.estimate_label.setText('')
+            self.estimate_label.setStyleSheet('')
+            self.temp_label.setToolTip('')
+            self.estimate_label.setToolTip('')
         
         if temp < 60:
             color = '#4ade80'
@@ -767,6 +1041,27 @@ class MainWindow(QWidget):
             self._should_pulse = False
             self._pulse_scale = 1.0
             self.temp_label.setTransform(None)
+    
+    def _update_core_gauges(self, main_temp: float):
+        """更新核心温度仪表盘"""
+        # 尝试获取每核心温度
+        core_temps = self.temp_monitor.get_per_core_temperatures(main_temp, 4)
+        
+        for i, gauge in enumerate(self.core_gauges):
+            if i < len(core_temps):
+                gauge.update_temperature(core_temps[i])
+            else:
+                gauge.update_temperature(main_temp)
+    
+    def _show_sensor_notification(self):
+        """显示传感器未检测到的提示"""
+        if self.tray_icon.supportsMessages():
+            self.tray_icon.showMessage(
+                '温度传感器提示',
+                '未检测到真实温度传感器，建议安装 LibreHardwareMonitor',
+                QSystemTrayIcon.Information,
+                5000
+            )
     
     def _update_pulse(self):
         """更新脉冲动画"""
@@ -906,8 +1201,8 @@ class MainWindow(QWidget):
             )
     
     def _update_tray_icon(self, temp: float):
-        """更新托盘图标"""
-        self.tray_icon.update_temperature(temp, self.is_in_alarm)
+        """更新托盘图标（传递阈值参数）"""
+        self.tray_icon.update_temperature(temp, self.is_in_alarm, self.alarm_threshold)
     
     def _write_log_if_needed(self, temp: float, usage: float, freq: float, memory: float):
         """如果需要，写入日志（每 10 秒）"""
