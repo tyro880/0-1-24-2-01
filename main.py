@@ -935,20 +935,33 @@ class MainWindow(QWidget):
     NORMAL_WINDOW_WIDTH = 400
     NORMAL_WINDOW_HEIGHT = 360
     
-    # 温度显示常量
-    TEMP_FONT_SIZE = 36  # 原48，调整为36
-    ESTIMATE_FONT_SIZE = 11  # 原12，调整为11
-    REAL_FONT_SIZE = 10
-    TEMP_ESTIMATE_SPACING = 8  # 原6，调整为8
+    # 温度显示常量（独立窗口模式）
+    NORMAL_TEMP_FONT_SIZE = 48  # 独立窗口：温度数字 48px
+    NORMAL_ESTIMATE_FONT_SIZE = 11  # 独立窗口：估算标注 11px
+    NORMAL_REAL_FONT_SIZE = 10  # 独立窗口：真实标注 10px
+    NORMAL_TEMP_ESTIMATE_SPACING = 10  # 独立窗口：间距 10px
+    
+    # 温度显示常量（悬浮窗模式）
+    FLOAT_TEMP_FONT_SIZE = 32  # 悬浮窗：温度数字 32px
+    FLOAT_ESTIMATE_FONT_SIZE = 10  # 悬浮窗：估算标注 10px
+    FLOAT_REAL_FONT_SIZE = 9  # 悬浮窗：真实标注 9px
+    FLOAT_TEMP_ESTIMATE_SPACING = 8  # 悬浮窗：间距 8px
+    
     TEMP_DISPLAY_HEIGHT = 50
     REAL_DOT_RADIUS = 4
+    REAL_LABEL_TEXT = '真实传感器'  # 原"真实"，改为"真实传感器"
+    REAL_DOT_LABEL_SPACING = 6  # 绿色小圆点和"真实传感器"文字之间的间距
     
     # 温度颜色（保持不变）
     COLOR_TEMP_COOL = '#4ade80'
     COLOR_TEMP_WARM = '#fb923c'
     COLOR_TEMP_HOT = '#ef4444'
-    COLOR_ESTIMATE = '#ef4444'
+    COLOR_ESTIMATE = '#b91c1c'  # 原#ef4444，改为深红色
     COLOR_REAL_LABEL = '#999999'
+    COLOR_REAL_DOT = '#4ade80'  # 绿色小圆点颜色
+    
+    # 内存百分比标签常量
+    MEMORY_PERCENT_FONT_SIZE = 11
     
     # 布局间距常量
     SPACING_TEMP_TO_INFO = 8  # 原10，调整为8
@@ -1124,21 +1137,71 @@ class MainWindow(QWidget):
         """设置温度显示区域
         
         关键修复：
-        - 温度数字（36px，加粗）和右侧标注之间留 8px 间距
-        - 估算值：右侧显示"（估算）"（11px，红色，不加粗，baseline对齐）
-        - 真实值：右侧显示绿色小圆点（半径4px）+ "真实"（10px，灰色）
-        - 使用自定义 TempDisplayWidget 精确控制布局
+        - 使用 QHBoxLayout 横向排列，绝对禁止重叠
+        - 左侧：温度数字 QLabel
+        - 中间：固定间距（独立窗口 10px，悬浮窗 8px）
+        - 右侧：估算标注 QLabel 或 真实状态容器
+        - 所有 QLabel 的 contentsMargins 设为 0
+        - 垂直对齐：Qt.AlignVCenter，确保同一 baseline
         """
-        self.temp_display = TempDisplayWidget(self)
-        self.temp_display.setFixedHeight(self.HEIGHT_TEMP_DISPLAY)
+        # 主容器：水平布局，温度数字在左，状态在右
+        temp_row = QHBoxLayout()
+        temp_row.setContentsMargins(0, 0, 0, 0)
+        temp_row.setSpacing(0)  # 手动控制间距
+        
+        # 温度数字 QLabel
+        self.temp_label = QLabel('35.0°C')
+        self.temp_label.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
+        self.temp_label.setContentsMargins(0, 0, 0, 0)  # 禁止内边距导致重叠
+        temp_row.addWidget(self.temp_label)
+        
+        # 根据窗口模式设置间距
+        if self.window_mode == self.MODE_NORMAL:
+            # 独立窗口模式：10px 固定间距
+            temp_row.addSpacing(self.NORMAL_TEMP_ESTIMATE_SPACING)
+        else:
+            # 悬浮窗模式：8px 固定间距
+            temp_row.addSpacing(self.FLOAT_TEMP_ESTIMATE_SPACING)
+        
+        # 右侧状态容器：估算标注 或 真实状态（小圆点+文字）
+        self.status_container = QWidget()
+        status_layout = QHBoxLayout(self.status_container)
+        status_layout.setContentsMargins(0, 0, 0, 0)
+        status_layout.setSpacing(self.REAL_DOT_LABEL_SPACING)  # 小圆点和文字之间 6px 间距
+        status_layout.setAlignment(Qt.AlignVCenter)
+        
+        # 绿色小圆点 QLabel（非估算时显示）
+        self.real_dot_label = QLabel()
+        self.real_dot_label.setFixedSize(self.REAL_DOT_RADIUS * 2, self.REAL_DOT_RADIUS * 2)
+        self.real_dot_label.setStyleSheet(f'''
+            QLabel {{
+                background-color: {self.COLOR_REAL_DOT};
+                border-radius: {self.REAL_DOT_RADIUS}px;
+            }}
+        ''')
+        self.real_dot_label.setContentsMargins(0, 0, 0, 0)
+        self.real_dot_label.hide()  # 默认隐藏，非估算时显示
+        status_layout.addWidget(self.real_dot_label)
+        
+        # 状态文字 QLabel（"（估算）"或"真实传感器"）
+        self.status_label = QLabel('')
+        self.status_label.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
+        self.status_label.setContentsMargins(0, 0, 0, 0)  # 禁止内边距导致重叠
+        status_layout.addWidget(self.status_label)
+        
+        temp_row.addWidget(self.status_container)
+        temp_row.addStretch()  # 防止拉伸时元素变形
         
         # 水平居中
-        temp_container = QHBoxLayout()
-        temp_container.addStretch()
-        temp_container.addWidget(self.temp_display)
-        temp_container.addStretch()
+        center_layout = QHBoxLayout()
+        center_layout.addStretch()
+        center_layout.addLayout(temp_row)
+        center_layout.addStretch()
         
-        self.main_layout.addLayout(temp_container)
+        self.main_layout.addLayout(center_layout)
+        
+        # 初始化标签样式
+        self._update_temp_label_style()
     
     def _setup_info_line(self):
         """设置信息行（使用率、频率、内存）"""
@@ -1166,9 +1229,11 @@ class MainWindow(QWidget):
         关键修复：
         - 进度条高度从 6px 改为 4px，更纤细
         - 标签"内存占用"改为 9px 灰色字，放在进度条左侧而非上方
+        - 进度条右侧增加"XX%"小字，11px，颜色同进度条
+        - 使用 QHBoxLayout 横向排列，禁止重叠
         - 整体固定高度 20px
         """
-        # 主容器：水平布局，标签在左，进度条在右
+        # 主容器：水平布局，标签在左，进度条在中，百分比在右
         memory_row = QHBoxLayout()
         memory_row.setContentsMargins(0, 0, 0, 0)
         memory_row.setSpacing(8)  # 标签和进度条之间的间距
@@ -1206,6 +1271,17 @@ class MainWindow(QWidget):
         self.memory_bar_container.setLayout(bar_layout)
         
         memory_row.addWidget(self.memory_bar_container)
+        
+        # 进度条右侧：百分比标签 "XX%"
+        self.memory_percent_label = QLabel('--%')
+        self.memory_percent_label.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
+        self.memory_percent_label.setStyleSheet(f'''
+            color: {self.COLOR_TEMP_COOL}; 
+            font-size: {self.MEMORY_PERCENT_FONT_SIZE}px;
+        ''')
+        self.memory_percent_label.setContentsMargins(0, 0, 0, 0)
+        self.memory_percent_label.setFixedWidth(40)  # 固定宽度，避免晃动
+        memory_row.addWidget(self.memory_percent_label)
         
         # 水平居中
         center_layout = QHBoxLayout()
@@ -1310,6 +1386,10 @@ class MainWindow(QWidget):
             for gauge in self.core_gauges:
                 gauge.set_mini_mode(False)
         
+        # 切换窗口模式时更新标签样式
+        if hasattr(self, 'temp_label') and hasattr(self, 'status_label'):
+            self._update_temp_label_style()
+        
         self._center_window()
         self.show()
     
@@ -1364,10 +1444,68 @@ class MainWindow(QWidget):
         
         self._write_log_if_needed(temp, usage, freq, memory)
     
-    def _update_temp_display(self, temp: float, is_estimate: bool):
-        """更新温度显示"""
-        self.temp_display.update_temperature(temp, is_estimate)
+    def _update_temp_label_style(self, temp: float = 35.0):
+        """更新温度标签的字体和颜色样式
         
+        根据窗口模式和温度值设置样式：
+        - 独立窗口模式：温度数字 48px，估算标注 11px，真实标注 10px
+        - 悬浮窗模式：温度数字 32px，估算标注 10px，真实标注 9px
+        - 温度颜色分级：<60°C 绿色，60-75°C 橙色，>75°C 红色
+        - 估算标注颜色：深红色 #b91c1c
+        """
+        # 选择字体大小
+        if self.window_mode == self.MODE_NORMAL:
+            temp_font_size = self.NORMAL_TEMP_FONT_SIZE
+            estimate_font_size = self.NORMAL_ESTIMATE_FONT_SIZE
+            real_font_size = self.NORMAL_REAL_FONT_SIZE
+        else:
+            temp_font_size = self.FLOAT_TEMP_FONT_SIZE
+            estimate_font_size = self.FLOAT_ESTIMATE_FONT_SIZE
+            real_font_size = self.FLOAT_REAL_FONT_SIZE
+        
+        # 设置温度数字样式
+        temp_font = QFont('Arial', temp_font_size, QFont.Bold)
+        self.temp_label.setFont(temp_font)
+        
+        # 根据温度设置颜色
+        if temp < 60:
+            temp_color = self.COLOR_TEMP_COOL
+        elif temp < 75:
+            temp_color = self.COLOR_TEMP_WARM
+        else:
+            temp_color = self.COLOR_TEMP_HOT
+        
+        self.temp_label.setStyleSheet(f'color: {temp_color};')
+        
+        # 设置状态标签字体（颜色根据是估算还是真实动态设置）
+        self.status_label.setFont(QFont('Arial', estimate_font_size))  # 默认用估算字体大小
+    
+    def _update_temp_display(self, temp: float, is_estimate: bool):
+        """更新温度显示
+        
+        关键修复：
+        - 温度数字和状态标签绝对物理隔离，使用 QHBoxLayout + 固定间距
+        - 估算值：显示"（估算）"，深红色 #b91c1c，不加粗
+        - 真实值：显示绿色小圆点 + "真实传感器"，灰色字
+        """
+        # 更新温度数字
+        self.temp_label.setText(f'{temp:.1f}°C')
+        
+        # 更新标签样式
+        self._update_temp_label_style(temp)
+        
+        if is_estimate:
+            # 估算值：显示"（估算）"
+            self.status_label.setText('（估算）')
+            self.status_label.setStyleSheet(f'color: {self.COLOR_ESTIMATE};')
+            self.real_dot_label.hide()
+        else:
+            # 真实值：显示绿色小圆点 + "真实传感器"
+            self.status_label.setText(self.REAL_LABEL_TEXT)
+            self.status_label.setStyleSheet(f'color: {self.COLOR_REAL_LABEL};')
+            self.real_dot_label.show()
+        
+        # 脉冲动画逻辑
         if temp > 75:
             self._should_pulse = True
         else:
@@ -1411,8 +1549,12 @@ class MainWindow(QWidget):
                 self._pulse_scale = 1.0
                 self._pulse_direction = 1
         
-        # 更新 TempDisplayWidget 的脉冲缩放因子
-        self.temp_display.set_pulse_scale(self._pulse_scale)
+        # 直接修改 QLabel 的字体大小实现脉冲效果
+        if hasattr(self, 'temp_label'):
+            base_size = self.NORMAL_TEMP_FONT_SIZE if self.window_mode == self.MODE_NORMAL else self.FLOAT_TEMP_FONT_SIZE
+            scaled_size = int(base_size * self._pulse_scale)
+            temp_font = QFont('Arial', scaled_size, QFont.Bold)
+            self.temp_label.setFont(temp_font)
     
     def _update_info_line(self, usage: float, freq: float, memory: float):
         """更新信息行"""
@@ -1429,26 +1571,41 @@ class MainWindow(QWidget):
         self.chart_widget.update_data(temp)
     
     def _update_memory_bar(self, memory: float):
-        """更新内存进度条"""
+        """更新内存进度条和百分比标签
+        
+        关键修复：
+        - 进度条右侧增加"XX%"小字，11px，颜色同进度条
+        - 禁止与进度条重叠
+        """
         max_width = 240
         width = int(max_width * (memory / 100.0))
         width = max(0, min(width, max_width))
         
         self.memory_bar.setFixedWidth(width)
         
+        # 根据内存使用率设置颜色
         if memory < 60:
-            color = '#4ade80'
+            color = self.COLOR_TEMP_COOL
         elif memory < 80:
-            color = '#fb923c'
+            color = self.COLOR_TEMP_WARM
         else:
-            color = '#ef4444'
+            color = self.COLOR_TEMP_HOT
         
+        # 更新进度条颜色
         self.memory_bar.setStyleSheet(f"""
             QLabel {{
                 background-color: {color};
-                border-radius: 3px;
+                border-radius: 2px;
             }}
         """)
+        
+        # 更新百分比标签（颜色与进度条相同）
+        if hasattr(self, 'memory_percent_label'):
+            self.memory_percent_label.setText(f'{memory:.0f}%')
+            self.memory_percent_label.setStyleSheet(f'''
+                color: {color}; 
+                font-size: {self.MEMORY_PERCENT_FONT_SIZE}px;
+            ''')
     
     def _check_alarm(self, temp: float):
         """检查告警状态"""
